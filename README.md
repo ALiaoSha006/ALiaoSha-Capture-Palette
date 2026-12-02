@@ -16,7 +16,7 @@
 
 **方式一：直接使用 exe（无需安装 Python）**&#8203;
 
-**Windows x64（64 位，v1.1.0）**&#8203;：[点击下载](https://github.com/ALiaoSha006/ALiaoSha-Capture-Palette/releases/download/v1.1.0/ALiaoSha-Capture-Palette.exe)
+**Windows x64（v1.1.0）**&#8203;：[点击下载](https://github.com/ALiaoSha006/ALiaoSha-Capture-Palette/releases/download/v1.1.0/ALiaoSha-Capture-Palette.exe)
 
 运行 `ALiaoSha-Capture-Palette.exe`。
 
