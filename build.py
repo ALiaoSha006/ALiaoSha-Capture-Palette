@@ -7,8 +7,8 @@ import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DESKTOP = os.path.join(os.path.expanduser("~"), "Desktop")
-OUT = os.path.join(DESKTOP, "ALIAOSHA取色器-构建")
-NAME = "ALIAOSHA取色器"
+OUT = os.path.join(DESKTOP, "ALIAOSHA")
+NAME = "ALiaoSha-Capture-Palette"
 DIST = os.path.join(HERE, "dist")
 BUILD = os.path.join(HERE, "build")
 SPEC = os.path.join(HERE, NAME + ".spec")
