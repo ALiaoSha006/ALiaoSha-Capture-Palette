@@ -16,7 +16,7 @@
 
 **方式一：直接使用 exe（无需安装 Python）**
 
-到「构建」文件夹运行 `ALIAOSHA取色器.exe`。
+运行 `ALiaoSha-Capture-Palette.exe.exe`。
 
 **方式二：从源码运行（需要 Python 3.10+）**
 
