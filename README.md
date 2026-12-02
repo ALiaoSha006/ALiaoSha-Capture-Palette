@@ -16,6 +16,9 @@
 
 **方式一：直接使用 exe（无需安装 Python）**
 
+**Windows x64（v1.0.0）**&#8203;：[点击下载]([https://github.com/ALiaoSha006/ALiaoSha-Image-Compressor/releases/download/v1.0.0/ALiaoSha-Image-Compressor-1.0.0-win64.zip](https://github.com/ALiaoSha006/ALiaoSha-Capture-Palette/releases/download/v1.1.0/ALiaoSha-Capture-Palette.exe))
+
+
 运行 `ALiaoSha-Capture-Palette.exe`。
 
 **方式二：从源码运行（需要 Python 3.10+）**
