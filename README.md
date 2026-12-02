@@ -9,11 +9,22 @@
 - **取色**：单点 / 区域平均取色，实时显示 RGB（红绿蓝）、HSL（色相、饱和度、亮度）与 HEX（十六进制色值）；可自定义取色快捷键，默认 `Alt+C`。
 - **色卡**：吸取的颜色自动记录，最多 4 行（每行 6 个），关闭软件后保留；可锁定，拖到垃圾桶删除。
 - **对比**：色卡拖到对比区做双色对比，显示带方向的 RGB / HSL 调整量。
+- <p align="center">
+  <img src=".Screenshot/001.png" width="400">
+</p>
+**主界面：取色、色卡、颜色对比**
+
 - **截图**：`Alt+Z` 框选截图，可用矩形、圆形、箭头、绘画、涂抹马赛克、文字标注，支持置顶；可选保存路径（默认 `C:\Users\用户名\Pictures\ALS_PIC`），确认后自动保存并复制到剪贴板。
+<p align="center">
+  <img src=".Screenshot/003.png" width="400">
+</p>
+**截图标注编辑器**
+
 - **后台热键**：取色与截图使用系统级全局快捷键，切换到其他软件也能触发。
-<img src=".Screenshot/001.png" width="400">
-<img src=".Screenshot/002.png" width="300">
-<img src=".Screenshot/003.png" width="200">
+<p align="center">
+  <img src=".Screenshot/002.png" width="400">
+</p>
+**设置窗口**
 ## 运行
 
 **方式一：直接使用 exe（无需安装 Python）**&#8203;
