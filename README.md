@@ -14,7 +14,9 @@
 
 ## 运行
 
-**方式一：直接使用 exe（无需安装 Python）**
+**方式一：直接使用 exe（无需安装 Python）**&#8203;
+
+**Windows x64（v1.1.0）**&#8203;：[点击下载](https://github.com/ALiaoSha006/ALiaoSha-Capture-Palette/releases/download/v1.1.0/ALiaoSha-Capture-Palette.exe)
 
 运行 `ALiaoSha-Capture-Palette.exe`。
 
@@ -46,7 +48,7 @@ python build.py
 
 ## 许可证（License，开源授权协议）
 
-本项目采用 **MIT 许可证**，你可以自由使用、复制、修改、合并、发布、分发本软件，**但必须保留版权声明和许可声明**（也就是保留作者 `ALiaoSha` 的名字，不可删掉）。
+本项目采用 **MIT 许可证**，你可以自由使用、复制、修改、合并、发布、分发本软件，**但必须保留版权声明和许可声明**（保留作者名字，不可删掉）。
 
 软件按「原样」提供，不附带任何担保（warranty，质量保证）。详情见 [LICENSE](LICENSE) 文件。
 
