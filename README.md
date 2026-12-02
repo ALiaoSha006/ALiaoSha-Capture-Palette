@@ -32,7 +32,7 @@ pip install -r requirements.txt
 python build.py
 ```
 
-生成的 exe 输出到桌面的 `ALIAOSHA取色器-构建` 文件夹。
+生成的 exe 输出到桌面的 `ALIAOSHA` 文件夹。
 
 ## 文件说明
 
