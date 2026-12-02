@@ -12,19 +12,19 @@
 - <p align="center">
   <img src=".Screenshot/001.png" width="400">
 </p>
-**主界面：取色、色卡、颜色对比**
+
 
 - **截图**：`Alt+Z` 框选截图，可用矩形、圆形、箭头、绘画、涂抹马赛克、文字标注，支持置顶；可选保存路径（默认 `C:\Users\用户名\Pictures\ALS_PIC`），确认后自动保存并复制到剪贴板。
 <p align="center">
   <img src=".Screenshot/003.png" width="400">
 </p>
-**截图标注编辑器**
+
 
 - **后台热键**：取色与截图使用系统级全局快捷键，切换到其他软件也能触发。
 <p align="center">
   <img src=".Screenshot/002.png" width="400">
 </p>
-**设置窗口**
+
 ## 运行
 
 **方式一：直接使用 exe（无需安装 Python）**&#8203;
