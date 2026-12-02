@@ -16,7 +16,7 @@
 
 **方式一：直接使用 exe（无需安装 Python）**
 
-运行 `ALiaoSha-Capture-Palette.exe.exe`。
+运行 `ALiaoSha-Capture-Palette.exe`。
 
 **方式二：从源码运行（需要 Python 3.10+）**
 
