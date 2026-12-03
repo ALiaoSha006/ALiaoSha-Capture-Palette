@@ -68,3 +68,7 @@ python build.py
 ## 作者
 
 ALiaoSha
+
+ <p align="center">
+  <img src=".Screenshot/004.png" width="400">
+</p>
