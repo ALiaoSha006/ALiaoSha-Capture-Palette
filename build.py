@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
-"""构建脚本：将源码打包为单文件 exe，输出到桌面的「ALIAOSHA」文件夹。"""
+"""构建脚本：将源码打包为单文件 exe，直接输出到源码文件夹并替换旧 exe。"""
 import os
 import sys
 import shutil
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DESKTOP = os.path.join(os.path.expanduser("~"), "Desktop")
-OUT = os.path.join(DESKTOP, "ALIAOSHA")
+OUT = HERE
 NAME = "ALiaoSha-Capture-Palette"
 DIST = os.path.join(HERE, "dist")
 BUILD = os.path.join(HERE, "build")
@@ -38,7 +37,7 @@ subprocess.check_call(cmd, cwd=HERE)
 
 src = os.path.join(DIST, NAME + ".exe")
 dst = os.path.join(OUT, NAME + ".exe")
-print("[2/3] 复制 exe 到构建文件夹...")
+print("[2/3] 复制 exe 到源码文件夹（替换旧版）...")
 shutil.copy2(src, dst)
 
 print("[3/3] 清理临时文件...")

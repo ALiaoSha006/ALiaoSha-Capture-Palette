@@ -8,8 +8,14 @@ import sys
 import os
 import ast
 import math
+import time
 import ctypes
 from datetime import datetime
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
 
 from PIL import ImageGrab
 from PyQt5.QtCore import (
@@ -25,11 +31,12 @@ from PyQt5.QtWidgets import (
     QGridLayout, QGroupBox, QPushButton, QLabel, QSpinBox, QSlider, QFrame,
     QColorDialog, QCheckBox, QAction, QStatusBar, QFormLayout,
     QComboBox, QSizePolicy, QShortcut, QKeySequenceEdit, QInputDialog,
-    QToolButton, QMessageBox, QLineEdit, QFileDialog
+    QToolButton, QMessageBox, QLineEdit, QFileDialog,
+    QSystemTrayIcon, QMenu
 )
 
 APP_NAME = "ALiaoSha-Capture-Palette"
-APP_VERSION = "v1.1.0"
+APP_VERSION = "1.2.0"
 AUTHOR = "ALiaoSha"
 MIME_COLOR = "application/x-aliaosha-color"
 SWATCH_COLS = 6
@@ -52,6 +59,67 @@ def resource_path(relative):
     """兼容源码运行与 PyInstaller 打包后的资源路径。"""
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, relative)
+
+
+# ============================================================
+# 开机自启（Windows 注册表 Run 项）
+# ============================================================
+
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_NAME = "ALiaoSha-Capture-Palette"
+
+
+def autostart_command():
+    """生成开机自启命令：打包后用 exe 自身，源码运行用 pythonw + main.py。"""
+    if getattr(sys, "frozen", False):
+        return '"{}"'.format(os.path.abspath(sys.executable))
+    script = os.path.abspath(__file__)
+    python = sys.executable
+    # pythonw.exe 无控制台窗口，适合后台自启
+    pythonw = os.path.join(os.path.dirname(python), "pythonw.exe")
+    if os.path.exists(pythonw):
+        python = pythonw
+    return '"{}" "{}"'.format(python, script)
+
+
+def is_autostart_enabled():
+    """读取当前是否设置了开机自启。"""
+    if winreg is None or sys.platform != "win32":
+        return False
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_READ)
+        try:
+            value, _ = winreg.QueryValueEx(key, AUTOSTART_NAME)
+            return bool(value)
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return False
+
+
+def set_autostart(enabled):
+    """设置或取消开机自启，返回 (是否成功, 错误信息)。"""
+    if winreg is None or sys.platform != "win32":
+        return False, "仅支持 Windows 系统"
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE
+        )
+        try:
+            if enabled:
+                winreg.SetValueEx(
+                    key, AUTOSTART_NAME, 0, winreg.REG_SZ, autostart_command()
+                )
+            else:
+                try:
+                    winreg.DeleteValue(key, AUTOSTART_NAME)
+                except OSError:
+                    pass  # 本来就不存在，视为成功
+        finally:
+            winreg.CloseKey(key)
+        return True, ""
+    except OSError as exc:
+        return False, str(exc)
 
 
 # ============================================================
@@ -588,6 +656,74 @@ def grab_fullscreen_pixmap():
     return screen.grabWindow(0) if screen is not None else QPixmap()
 
 
+def find_window_rect_at(point, exclude_hwnd=0, dpr=1.0, include_fullscreen=False):
+    """返回屏幕点下方最顶层可见窗口的矩形（Qt 逻辑坐标），找不到返回 None。
+
+    仿微信截图：按 Z 序从顶到底枚举顶层窗口，跳过截图遮罩自身以及
+    桌面、任务栏等壳窗口，取第一个包含该点的可见窗口。
+    include_fullscreen=False 时还会跳过铺满整屏的窗口（例如远程桌面客户端），
+    避免只能选中全屏而选不到它下面的窗口；需要整屏时按住 Shift 即可。
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            sw = int(screen.geometry().width() * dpr)
+            sh = int(screen.geometry().height() * dpr)
+        else:
+            sw = sh = 0
+
+        class RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", ctypes.c_long),
+                ("top", ctypes.c_long),
+                ("right", ctypes.c_long),
+                ("bottom", ctypes.c_long),
+            ]
+
+        px = int(round(point.x() * dpr))
+        py = int(round(point.y() * dpr))
+        found = {"rect": None}
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        shell_classes = {
+            "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+            "Windows.UI.Core.CoreWindow",
+        }
+
+        def cb(hwnd, _):
+            h = int(hwnd)
+            if h == exclude_hwnd or not user32.IsWindowVisible(h):
+                return True
+            r = RECT()
+            if not user32.GetWindowRect(h, ctypes.byref(r)):
+                return True
+            if not (r.left <= px <= r.right and r.top <= py <= r.bottom):
+                return True
+            w, ht = r.right - r.left, r.bottom - r.top
+            if w < 60 or ht < 60:
+                return True
+            # 默认跳过铺满整屏的窗口（远程桌面客户端等），否则永远只能选中它
+            if (not include_fullscreen and sw and sh
+                    and w >= sw * 0.95 and ht >= sh * 0.95):
+                return True
+            buf = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(h, buf, 64)
+            if buf.value in shell_classes:
+                return True
+            found["rect"] = QRect(
+                int(round(r.left / dpr)), int(round(r.top / dpr)),
+                int(round(w / dpr)), int(round(ht / dpr)),
+            )
+            return False
+
+        user32.EnumWindows(WNDENUMPROC(cb), 0)
+        return found["rect"]
+    except Exception:
+        return None
+
+
 def draw_arrow(p, start, end, head=14):
     """画带箭头的方向线。"""
     p.drawLine(start, end)
@@ -737,6 +873,35 @@ class InlineTextEdit(QLineEdit):
             parent.commit_inline_text(text, pos)
 
 
+def draw_size_badge(p, r, text=None):
+    """在选区左上角画实时分辨率标签（带底色，始终显示真实像素数）。"""
+    w, h = r.width(), r.height()
+    if text is None:
+        text = "{} x {}".format(w, h)
+    font = QFont("Consolas", 10)
+    font.setBold(True)
+    p.setFont(font)
+    fm = QFontMetrics(font)
+    tw, th = fm.width(text), fm.height()
+    pad_x, pad_y = 7, 3
+    bw, bh = tw + pad_x * 2, th + pad_y
+    # 优先贴框内左上角；框太小时退到框外上方，仍在左上角附近
+    if w >= bw + 8 and h >= bh + 8:
+        bx, by = r.x() + 4, r.y() + 4
+    else:
+        bx = r.x()
+        by = r.y() - bh - 4
+        if by < 0:
+            by = r.y() + 4
+    badge = QRect(bx, by, bw, bh)
+    p.fillRect(badge, QColor(0, 0, 0, 175))
+    p.setPen(QPen(QColor("#00E676"), 1))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(badge.adjusted(0, 0, -1, -1))
+    p.setPen(QColor("#FFFFFF"))
+    p.drawText(badge, Qt.AlignCenter, text)
+
+
 class CaptureOverlay(QWidget):
     """全屏选区窗口：拖拽框选、八个控制点缩放、选区内拖动平移。"""
     regionSelected = pyqtSignal(QPixmap, QRect)
@@ -755,10 +920,20 @@ class CaptureOverlay(QWidget):
         self.anchor = QPoint()
         self.orig_rect = QRect()
         self.handle = None
+        # 窗口自动识别（仿微信截图）：悬停高亮、单击选中整个窗口
+        screen = QApplication.primaryScreen()
+        self.dpr = screen.devicePixelRatio() if screen is not None else 1.0
+        self.own_hwnd = 0
+        self.detected_rect = QRect()
+        self.selected = False
+        self._press_rect = QRect()
+        self._last_detect = 0.0
         self.setGeometry(QApplication.primaryScreen().geometry())
         self.show()
         self.raise_()
         self.activateWindow()
+        if sys.platform == "win32":
+            self.own_hwnd = int(self.winId())
         self.grabMouse()
         self.grabKeyboard()
 
@@ -767,6 +942,18 @@ class CaptureOverlay(QWidget):
         if not self.bg.isNull():
             p.drawPixmap(0, 0, self.bg)
         p.drawPixmap(0, 0, self.dark)
+        # 悬停窗口高亮（仿微信截图）
+        if not self.selected and not self.drag_mode and self.detected_rect.isValid():
+            r = self.detected_rect
+            p.fillRect(r, QColor(0, 230, 118, 40))
+            p.setPen(QPen(QColor("#00E676"), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(r.adjusted(0, 0, -1, -1))
+            p.setPen(QColor("#FFFFFF"))
+            p.setFont(QFont("Microsoft YaHei", 9))
+            label = "点击选中窗口  {} x {}   （Shift 可选整屏）".format(r.width(), r.height())
+            ty = r.y() - 6 if r.y() > 24 else r.bottom() + 18
+            p.drawText(r.x(), ty, label)
         if self.rect.width() > 1 and self.rect.height() > 1:
             if not self.bg.isNull():
                 p.drawPixmap(self.rect, self.bg, self.rect)
@@ -777,10 +964,14 @@ class CaptureOverlay(QWidget):
                 hp = self._handle_pos(name)
                 p.fillRect(QRect(hp.x() - HANDLE_SIZE // 2, hp.y() - HANDLE_SIZE // 2,
                                  HANDLE_SIZE, HANDLE_SIZE), QColor("#00E676"))
-            p.setPen(QColor("#FFFFFF"))
-            p.setFont(QFont("Consolas", 9))
-            ty = self.rect.y() - 6 if self.rect.y() > 20 else self.rect.y() + 18
-            p.drawText(self.rect.x(), ty, "{} x {}".format(self.rect.width(), self.rect.height()))
+            draw_size_badge(p, self.rect)
+            if self.selected:
+                p.setFont(QFont("Microsoft YaHei", 9))
+                hint = "双击 / 回车确定 · 拖动边框可调整"
+                hy = self.rect.bottom() + 18
+                if hy > self.height() - 8:
+                    hy = self.rect.bottom() - 8
+                p.drawText(self.rect.x(), hy, hint)
         p.end()
 
     def _handle_pos(self, name):
@@ -826,12 +1017,29 @@ class CaptureOverlay(QWidget):
         elif self.rect.contains(pos):
             self.drag_mode = "move"
             self.orig_rect = QRect(self.rect)
+        elif (not self.selected and self.detected_rect.isValid()
+              and self.detected_rect.contains(pos)):
+            # 单击检测到的窗口：松开后选中整个窗口，再等待确认
+            self.drag_mode = "window_press"
+            self._press_rect = QRect(self.detected_rect)
         else:
             self.drag_mode = "new"
+            self.selected = False
+            self.detected_rect = QRect()
             self.rect = QRect(pos, pos)
 
     def mouseMoveEvent(self, event):
         pos = event.globalPos() if hasattr(event, "globalPos") else event.pos()
+        if self.drag_mode == "window_press":
+            # 按下后若移动超过阈值，视为重新框选而不是点击窗口
+            if (pos - self.anchor).manhattanLength() >= 6:
+                self.drag_mode = "new"
+                self.selected = False
+                self.detected_rect = QRect()
+                self.rect = QRect(self.anchor, pos).normalized()
+            else:
+                self.update()
+                return
         if self.drag_mode == "new":
             self.rect = QRect(self.anchor, pos).normalized()
         elif self.drag_mode == "move":
@@ -871,20 +1079,60 @@ class CaptureOverlay(QWidget):
             elif self.rect.contains(pos):
                 self.setCursor(Qt.SizeAllCursor)
             else:
-                self.setCursor(Qt.CrossCursor)
+                # 节流检测鼠标下的顶层窗口（仿微信）
+                now = time.monotonic()
+                if not self.selected and now - self._last_detect >= 0.05:
+                    self._last_detect = now
+                    include_full = bool(
+                        QApplication.keyboardModifiers() & Qt.ShiftModifier
+                    )
+                    self.detected_rect = (
+                        find_window_rect_at(
+                            pos, self.own_hwnd, self.dpr, include_full
+                        ) or QRect()
+                    )
+                if (self.detected_rect.isValid()
+                        and self.detected_rect.contains(pos)):
+                    self.setCursor(Qt.PointingHandCursor)
+                else:
+                    self.setCursor(Qt.CrossCursor)
         self.update()
 
     def mouseReleaseEvent(self, event):
-        if self.drag_mode and self.rect.width() >= 10 and self.rect.height() >= 10:
+        mode = self.drag_mode
+        if mode == "window_press":
+            # 单击检测到的窗口：直接采用整个窗口范围进入标注
+            self.rect = QRect(self._press_rect)
+            self.drag_mode = None
+            self._confirm_selection()
+            return
+        if (mode in ("new", "move", "resize")
+                and self.rect.width() >= 10 and self.rect.height() >= 10):
+            # 框选松开即进入标注；选区大小可在标注窗口里继续调整
+            self.drag_mode = None
+            self._confirm_selection()
+            return
+        self.drag_mode = None
+        self.update()
+
+    def _confirm_selection(self):
+        if self.rect.width() >= 10 and self.rect.height() >= 10:
             pix = self.bg.copy(self.rect)
             self._cleanup()
             self.regionSelected.emit(pix, QRect(self.rect))
-        self.drag_mode = None
+
+    def mouseDoubleClickEvent(self, event):
+        if self.selected:
+            self._confirm_selection()
+        else:
+            super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
             self._cleanup()
             self.captureCancelled.emit()
+        elif event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self._confirm_selection()
 
     def closeEvent(self, event):
         self._release_input()
@@ -926,26 +1174,7 @@ class CaptureEditor(QWidget):
         self.bg = full_pixmap
         self.rect = QRect(rect)
         self.save_dir = save_dir or SHOT_FOLDER
-        # 背景/暗色遮罩/选区边框预先合成一张静态图，
-        # 避免每次鼠标移动都绘制两张 2560x1440 的大图。
-        self.backdrop = QPixmap(full_pixmap)
-        bp = QPainter(self.backdrop)
-        shade = QBrush(QColor(0, 0, 0, 110))
-        bw, bh = self.backdrop.width(), self.backdrop.height()
-        r = self.rect
-        if r.top() > 0:
-            bp.fillRect(QRect(0, 0, bw, r.top()), shade)
-        if r.bottom() + 1 < bh:
-            bp.fillRect(QRect(0, r.bottom() + 1, bw, bh - r.bottom() - 1), shade)
-        if r.left() > 0:
-            bp.fillRect(QRect(0, r.top(), r.left(), r.height()), shade)
-        if r.right() + 1 < bw:
-            bp.fillRect(QRect(r.right() + 1, r.top(), bw - r.right() - 1, r.height()), shade)
-        bp.setPen(QPen(QColor("#FFFFFF"), 1))
-        bp.setBrush(Qt.NoBrush)
-        bp.drawRect(r.adjusted(-1, -1, 1, 1))
-        bp.end()
-
+        self._rebuild_backdrop()
         self.base = full_pixmap.copy(self.rect)
         self.work = self.base
         self.snapshot = self.work
@@ -967,6 +1196,11 @@ class CaptureEditor(QWidget):
         self.pinned = False
         self.pinned_window = None
         self.screen_rect = QApplication.primaryScreen().geometry()
+        # 标注阶段调整选区用
+        self.edge_drag = None
+        self.edge_anchor = QPoint()
+        self.edge_orig_rect = QRect()
+        self.edge_orig_work = None
         # 用普通窗口铺满屏幕：showFullScreen() 要走系统全屏切换，实测慢约 0.35 秒
         self.setGeometry(self.screen_rect)
         self.show()
@@ -1259,6 +1493,71 @@ class CaptureEditor(QWidget):
         if self.text_editor is editor or editor is None:
             self.text_editor = None
 
+    def _rebuild_backdrop(self):
+        """按当前选区重画遮罩与边框（拖动边缘调整大小后调用）。"""
+        self.backdrop = QPixmap(self.bg)
+        bp = QPainter(self.backdrop)
+        shade = QBrush(QColor(0, 0, 0, 110))
+        bw, bh = self.backdrop.width(), self.backdrop.height()
+        r = self.rect
+        if r.top() > 0:
+            bp.fillRect(QRect(0, 0, bw, r.top()), shade)
+        if r.bottom() + 1 < bh:
+            bp.fillRect(QRect(0, r.bottom() + 1, bw, bh - r.bottom() - 1), shade)
+        if r.left() > 0:
+            bp.fillRect(QRect(0, r.top(), r.left(), r.height()), shade)
+        if r.right() + 1 < bw:
+            bp.fillRect(QRect(r.right() + 1, r.top(), bw - r.right() - 1, r.height()), shade)
+        bp.setPen(QPen(QColor("#FFFFFF"), 1))
+        bp.setBrush(Qt.NoBrush)
+        bp.drawRect(r.adjusted(-1, -1, 1, 1))
+        # 四条边中点画小手柄，提示可拖动调整选区大小
+        bp.setBrush(QBrush(QColor("#FFFFFF")))
+        bp.setPen(Qt.NoPen)
+        for hx, hy in (
+            (r.left(), (r.top() + r.bottom()) // 2),
+            (r.right(), (r.top() + r.bottom()) // 2),
+            ((r.left() + r.right()) // 2, r.top()),
+            ((r.left() + r.right()) // 2, r.bottom()),
+        ):
+            bp.drawRect(QRect(hx - 3, hy - 3, 6, 6))
+        bp.end()
+
+    def _refit_work(self):
+        """选区变大/变小后，重新裁切原图并把已有标注对齐到新范围。"""
+        old = self.edge_orig_rect
+        new = self.rect
+        old_work = self.edge_orig_work
+        base = QPixmap(self.bg.copy(new))
+        p = QPainter(base)
+        # 旧标注相对旧选区的位置，映射到新选区（内容跟着画面走）
+        p.drawPixmap(old.x() - new.x(), old.y() - new.y(), old_work)
+        p.end()
+        self.base = QPixmap(self.bg.copy(new))
+        self.work = base
+        self.snapshot = self.work
+        # 撤销栈里的图像尺寸已失效，清空避免错乱
+        self.undo_stack = []
+        self.before = None
+
+    def _hit_edge(self, gp):
+        """判断鼠标是否落在选区边框上（四条边，可扩选/缩小），返回边名或 None。"""
+        r = self.rect
+        tol = 8
+        if not (r.left() - tol <= gp.x() <= r.right() + tol
+                and r.top() - tol <= gp.y() <= r.bottom() + tol):
+            return None
+        # 四角不算，避免和调整标注冲突
+        if abs(gp.x() - r.left()) <= tol and r.top() + tol <= gp.y() <= r.bottom() - tol:
+            return "l"
+        if abs(gp.x() - r.right()) <= tol and r.top() + tol <= gp.y() <= r.bottom() - tol:
+            return "r"
+        if abs(gp.y() - r.top()) <= tol and r.left() + tol <= gp.x() <= r.right() - tol:
+            return "t"
+        if abs(gp.y() - r.bottom()) <= tol and r.left() + tol <= gp.x() <= r.right() - tol:
+            return "b"
+        return None
+
     def paintEvent(self, event):
         p = QPainter(self)
         # 用预合成的背景，一次绘制即可（原来每帧要画两张全屏大图）
@@ -1270,6 +1569,8 @@ class CaptureEditor(QWidget):
             self._draw_shape(pm, self.start, self.last, preview=True)
             pm.end()
         p.drawPixmap(self.rect.topLeft(), preview)
+        # 标注阶段也实时显示当前选区分辨率（拖边调整时随 work 尺寸更新）
+        draw_size_badge(p, self.rect, "{} x {}".format(self.work.width(), self.work.height()))
         p.end()
 
     def mousePressEvent(self, event):
@@ -1279,6 +1580,14 @@ class CaptureEditor(QWidget):
         if event.button() != Qt.LeftButton:
             return
         gp = event.globalPos() if hasattr(event, "globalPos") else event.pos()
+        edge = self._hit_edge(gp)
+        if edge is not None:
+            # 拖动选区边框：扩选 / 缩小
+            self.edge_drag = edge
+            self.edge_anchor = QPoint(gp)
+            self.edge_orig_rect = QRect(self.rect)
+            self.edge_orig_work = QPixmap(self.work)
+            return
         if not self.rect.contains(gp):
             return
         self.start = self._local(gp)
@@ -1310,9 +1619,39 @@ class CaptureEditor(QWidget):
             self.update()
 
     def mouseMoveEvent(self, event):
-        if not self.drawing:
-            return
         gp = event.globalPos() if hasattr(event, "globalPos") else event.pos()
+        if self.edge_drag is not None:
+            r = QRect(self.edge_orig_rect)
+            dx = gp.x() - self.edge_anchor.x()
+            dy = gp.y() - self.edge_anchor.y()
+            if "l" in self.edge_drag:
+                r.setLeft(min(gp.x(), r.right() - 20))
+            if "r" in self.edge_drag:
+                r.setRight(max(gp.x(), r.left() + 20))
+            if "t" in self.edge_drag:
+                r.setTop(min(gp.y(), r.bottom() - 20))
+            if "b" in self.edge_drag:
+                r.setBottom(max(gp.y(), r.top() + 20))
+            r.setLeft(max(0, r.left()))
+            r.setTop(max(0, r.top()))
+            r.setRight(min(self.bg.width() - 1, r.right()))
+            r.setBottom(min(self.bg.height() - 1, r.bottom()))
+            if r != self.rect:
+                self.rect = r
+                self._refit_work()
+                self._rebuild_backdrop()
+                self._place_bar()
+                self.update()
+            return
+        if not self.drawing:
+            edge = self._hit_edge(gp)
+            if edge in ("l", "r"):
+                self.setCursor(Qt.SizeHorCursor)
+            elif edge in ("t", "b"):
+                self.setCursor(Qt.SizeVerCursor)
+            else:
+                self.setCursor(Qt.ArrowCursor)
+            return
         self.last = self._local(gp)
         if self.tool == "pen":
             pm = QPainter(self.work)
@@ -1335,6 +1674,12 @@ class CaptureEditor(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event):
+        if self.edge_drag is not None:
+            self.edge_drag = None
+            self.edge_orig_work = None
+            self.setCursor(Qt.ArrowCursor)
+            self.update()
+            return
         if not self.drawing:
             return
         self.drawing = False
@@ -1397,13 +1742,12 @@ class PinnedCapture(QWidget):
     def __init__(self, pixmap):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.original_pixmap = pixmap
         max_w, max_h = 720, 540
-        scale = min(1.0, max_w / max(1, pixmap.width()), max_h / max(1, pixmap.height()))
-        self.pixmap = pixmap.scaled(int(pixmap.width() * scale), int(pixmap.height() * scale),
-                                    Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        self.setFixedSize(self.pixmap.width(), self.pixmap.height())
+        self.scale = min(1.0, max_w / max(1, pixmap.width()), max_h / max(1, pixmap.height()))
+        self._apply_scale()
         self.setWindowOpacity(0.94)
-        self.setToolTip("点右上角 ✕、右键或双击关闭置顶截图")
+        self.setToolTip("鼠标滚轮缩放 · 可拖动 · 右键或双击关闭")
         pos = QCursor.pos()
         self.move(pos.x() + 12, pos.y() + 12)
         self._drag = None
@@ -1423,6 +1767,42 @@ class PinnedCapture(QWidget):
         self.btn_close.show()
         self.btn_close.raise_()
 
+    def _apply_scale(self):
+        """按当前缩放比例重采样图片并调整窗口尺寸，保持宽高比。"""
+        w = max(1, int(round(self.original_pixmap.width() * self.scale)))
+        h = max(1, int(round(self.original_pixmap.height() * self.scale)))
+        self.pixmap = self.original_pixmap.scaled(
+            w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        self.setFixedSize(self.pixmap.width(), self.pixmap.height())
+        if hasattr(self, "btn_close"):
+            self.btn_close.move(self.width() - 32, 6)
+        self.update()
+
+    def wheelEvent(self, event):
+        """鼠标悬停置顶图滚动滚轮缩放：向上放大，向下缩小。"""
+        dy = event.angleDelta().y()
+        if dy == 0:
+            return
+        factor = 1.15 if dy > 0 else 1.0 / 1.15
+        new_scale = max(0.05, min(10.0, self.scale * factor))
+        if abs(new_scale - self.scale) < 0.0001:
+            return
+        # 以鼠标位置为锚点：缩放前后鼠标下的图像内容尽量保持不动
+        pos = event.pos()
+        rx = pos.x() / max(1, self.width())
+        ry = pos.y() / max(1, self.height())
+        old_x, old_y = self.x(), self.y()
+        self.scale = new_scale
+        self._apply_scale()
+        nx = old_x + int(pos.x() - rx * self.width())
+        ny = old_y + int(pos.y() - ry * self.height())
+        screen = QApplication.primaryScreen().availableGeometry()
+        nx = max(screen.left(), min(nx, screen.right() - self.width()))
+        ny = max(screen.top(), min(ny, screen.bottom() - self.height()))
+        self.move(nx, ny)
+        event.accept()
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.drawPixmap(0, 0, self.pixmap)
@@ -1435,6 +1815,9 @@ class PinnedCapture(QWidget):
         if event.button() == Qt.RightButton:
             self.close()
         elif event.button() == Qt.LeftButton:
+            # Windows 滚轮消息发给焦点窗口，点一下置顶图后滚轮缩放才稳定生效
+            self.activateWindow()
+            self.raise_()
             self._drag = event.globalPos() - self.pos()
 
     def mouseMoveEvent(self, event):
@@ -1553,7 +1936,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("设置")
         self.setWindowIcon(QIcon(resource_path("logo.png")))
-        self.setFixedSize(560, 590)
+        self.setFixedSize(560, 650)
         self.settings = settings
         self.init_ui()
         self.load()
@@ -1565,6 +1948,14 @@ class SettingsDialog(QDialog):
 
         self.cb_top = QCheckBox("窗口始终置顶")
         form.addRow(self.cb_top)
+
+        self.cb_autostart = QCheckBox("开机自动启动（登录后自动在后台运行）")
+        self.cb_autostart.setToolTip("写入 Windows 注册表 Run 项，取消勾选即移除")
+        form.addRow(self.cb_autostart)
+
+        self.cb_stay_tray = QCheckBox("关闭窗口时驻留后台（点 X 隐藏到通知区域，右键图标退出）")
+        self.cb_stay_tray.setToolTip("关闭后程序继续运行，可随时用快捷键取色/截图")
+        form.addRow(self.cb_stay_tray)
 
         self.cb_clipboard = QCheckBox("取色后自动复制 HEX 到剪贴板")
         form.addRow(self.cb_clipboard)
@@ -1616,9 +2007,9 @@ class SettingsDialog(QDialog):
         self.cb_lock = QCheckBox("锁定色卡（只增不减，不自动覆盖旧颜色）")
         form.addRow(self.cb_lock)
 
-        hint = QLabel("提示：锁定后新颜色只填入空位；色卡已满时不再自动加入。\n"
-                      "删除颜色：把色块拖到右上角垃圾桶。\n"
-                      "截图确认后自动保存到上面设置的路径并复制到剪贴板。")
+        hint = QLabel("提示：勾选“驻留后台”后，点 X 只是隐藏到通知区域，程序继续运行；\n"
+                      "右键通知区域图标可退出，双击图标可恢复窗口。\n"
+                      "删除颜色：把色块拖到右上角垃圾桶；截图确认后自动保存并复制到剪贴板。")
         hint.setFont(QFont("Microsoft YaHei", 8))
         hint.setStyleSheet("color:#888;")
         hint.setWordWrap(True)
@@ -1649,6 +2040,8 @@ class SettingsDialog(QDialog):
     def load(self):
         s = self.settings
         self.cb_top.setChecked(s.value("alwaysOnTop", False, type=bool))
+        self.cb_autostart.setChecked(is_autostart_enabled())
+        self.cb_stay_tray.setChecked(s.value("stayInTray", True, type=bool))
         self.cb_clipboard.setChecked(s.value("autoCopy", True, type=bool))
         self.cb_magnifier.setChecked(s.value("magnifier", True, type=bool))
         self.cb_hide_window.setChecked(s.value("hideOnPick", True, type=bool))
@@ -1665,6 +2058,13 @@ class SettingsDialog(QDialog):
     def accept(self):
         s = self.settings
         s.setValue("alwaysOnTop", self.cb_top.isChecked())
+        s.setValue("stayInTray", self.cb_stay_tray.isChecked())
+        ok, err = set_autostart(self.cb_autostart.isChecked())
+        if not ok:
+            QMessageBox.warning(
+                self, "开机自启设置失败",
+                "无法修改开机自启（可能需要管理员权限）：\n{}".format(err)
+            )
         s.setValue("autoCopy", self.cb_clipboard.isChecked())
         s.setValue("magnifier", self.cb_magnifier.isChecked())
         s.setValue("hideOnPick", self.cb_hide_window.isChecked())
@@ -1791,6 +2191,10 @@ class MainWindow(QMainWindow):
         self.shot_editor = None
         self._capture_hidden = False
         self._capture_starting = False
+        # 设置/关于窗口改为非模态，保存引用以便截图/取色时临时隐藏、结束后恢复
+        self.settings_dialog = None
+        self.about_dialog = None
+        self._hidden_dialogs = []
         self.last_deleted = None
         self._migrate_shot_hotkey()
         self.hotkeys = HotkeyManager(self)
@@ -1798,8 +2202,10 @@ class MainWindow(QMainWindow):
         self.hotkeys.hotkeyStatusChanged.connect(self.on_hotkey_status)
         self._hotkey_conflict = False
         self.statusbar_ready = False
+        self._tray_tip_shown = False
 
         self.init_ui()
+        self.init_tray()
         self.apply_settings()
         self.apply_hotkey()
         self.set_current_color(self.current_color)
@@ -1991,6 +2397,27 @@ class MainWindow(QMainWindow):
                 widget.setValue(value)
                 widget.blockSignals(False)
 
+    def _hide_aux_windows(self, hide):
+        """按设置决定截图/取色时是否隐藏设置、关于窗口。
+
+        hide=True（勾选了「关闭主窗口」）时一起隐藏，结束后恢复；
+        hide=False（未勾选）时保持显示，方便直接截图这两个窗口本身。
+        """
+        self._hidden_dialogs = []
+        if not hide:
+            return
+        for dlg in (self.settings_dialog, self.about_dialog):
+            if dlg is not None and dlg.isVisible():
+                dlg.hide()
+                self._hidden_dialogs.append(dlg)
+
+    def _restore_aux_windows(self):
+        """截图/取色结束后恢复之前临时隐藏的设置、关于窗口。"""
+        for dlg in getattr(self, "_hidden_dialogs", []):
+            dlg.show()
+            dlg.raise_()
+        self._hidden_dialogs = []
+
     def start_capture(self):
         """按截图快捷键进入全屏选区；按设置决定是否隐藏主窗口。"""
         if not self.settings.value("screenshotEnabled", True, type=bool):
@@ -2000,8 +2427,16 @@ class MainWindow(QMainWindow):
         if self._capture_starting:
             return
         self._capture_starting = True
-        # 记录本次是否隐藏，供结束后精确恢复（避免误显示本来隐藏的窗口）
-        self._capture_hidden = self.settings.value("hideOnCapture", True, type=bool)
+        self._hide_aux_windows(
+            self.settings.value("hideOnCapture", True, type=bool)
+        )
+        # 记录截图开始时窗口是否真的可见；只有"本来可见、且设置要求隐藏"，
+        # 才在结束后恢复显示。若窗口已驻留托盘（隐藏），截图后继续保持隐藏，
+        # 不会误把托盘状态的主窗口打开。
+        self._capture_hidden = (
+            self.isVisible()
+            and self.settings.value("hideOnCapture", True, type=bool)
+        )
         if self._capture_hidden:
             self.hide()
         self.statusBar().showMessage(
@@ -2014,6 +2449,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_capture_hidden", False):
             self.show()
         self._capture_hidden = False
+        self._restore_aux_windows()
 
     def _begin_selection(self):
         self._capture_starting = False
@@ -2062,6 +2498,9 @@ class MainWindow(QMainWindow):
     def start_picking(self):
         if self.overlay is not None:
             return
+        self._hide_aux_windows(
+            self.settings.value("hideOnPick", True, type=bool)
+        )
         show_mag = self.settings.value("magnifier", True, type=bool)
         self.overlay = PickerOverlay(self.sample_size, show_mag)
         self.overlay.colorPicked.connect(self.on_color_picked)
@@ -2081,12 +2520,14 @@ class MainWindow(QMainWindow):
         self.overlay = None
         self.showNormal()
         self.activateWindow()
+        self._restore_aux_windows()
         self.statusBar().showMessage("已取色 " + rgb_to_hex(*color) + "（已复制 HEX）")
 
     def on_picking_cancelled(self):
         self.overlay = None
         self.showNormal()
         self.activateWindow()
+        self._restore_aux_windows()
         self.statusBar().showMessage("已取消取色")
 
     def set_current_color(self, color):
@@ -2254,30 +2695,46 @@ class MainWindow(QMainWindow):
         )
 
     def show_about(self):
-        AboutDialog(self).exec_()
+        # 非模态：模态窗口会拦截全屏截图/取色窗口的输入，且会吃掉 Esc
+        if self.about_dialog is None:
+            self.about_dialog = AboutDialog(self)
+        self.about_dialog.show()
+        self.about_dialog.raise_()
+        self.about_dialog.activateWindow()
 
     def show_settings(self):
-        dlg = SettingsDialog(self.settings, self)
-        if dlg.exec_() == QDialog.Accepted:
-            new_rows = clamp(self.settings.value("swatchRows", 2, type=int), 2, 4)
-            new_count = new_rows * SWATCH_COLS
-            self.lock_swatches = self.settings.value("lockSwatches", False, type=bool)
-            if new_rows != self.swatch_rows:
-                self.swatch_rows = new_rows
-                self.swatch_count = new_count
-                if len(self.swatches) > new_count:
-                    self.swatches = self.swatches[:new_count]
-                self._resize_for_swatches()
-            self.rebuild_swatches()
-            self._save_swatches()
-            self.apply_settings()
-            self.apply_hotkey()
-            if self._hotkey_conflict:
-                self.statusBar().showMessage(
-                    "设置已保存，但快捷键被其他软件占用，暂时只在本窗口有效", 6000
-                )
-            else:
-                self.statusBar().showMessage("设置已保存")
+        # 非模态：模态窗口会拦截全屏截图/取色窗口的输入，且会吃掉 Esc
+        if self.settings_dialog is None:
+            self.settings_dialog = SettingsDialog(self.settings, self)
+            self.settings_dialog.accepted.connect(self.on_settings_applied)
+        else:
+            # 重新打开时载入最新设置，避免显示上次未保存的旧值
+            self.settings_dialog.load()
+        self.settings_dialog.show()
+        self.settings_dialog.raise_()
+        self.settings_dialog.activateWindow()
+
+    def on_settings_applied(self):
+        """设置窗口点「保存」后应用新设置（非模态，由 accepted 信号触发）。"""
+        new_rows = clamp(self.settings.value("swatchRows", 2, type=int), 2, 4)
+        new_count = new_rows * SWATCH_COLS
+        self.lock_swatches = self.settings.value("lockSwatches", False, type=bool)
+        if new_rows != self.swatch_rows:
+            self.swatch_rows = new_rows
+            self.swatch_count = new_count
+            if len(self.swatches) > new_count:
+                self.swatches = self.swatches[:new_count]
+            self._resize_for_swatches()
+        self.rebuild_swatches()
+        self._save_swatches()
+        self.apply_settings()
+        self.apply_hotkey()
+        if self._hotkey_conflict:
+            self.statusBar().showMessage(
+                "设置已保存，但快捷键被其他软件占用，暂时只在本窗口有效", 6000
+            )
+        else:
+            self.statusBar().showMessage("设置已保存")
 
     def _migrate_shot_hotkey(self):
         """旧版本遗留的截图快捷键（Alt+A / Alt+X）一次性升级为 Alt+Z。"""
@@ -2342,8 +2799,73 @@ class MainWindow(QMainWindow):
                 name + "快捷键被其他软件占用，稍后自动重试", 5000
             )
 
-    def closeEvent(self, event):
+    def init_tray(self):
+        """创建系统托盘图标：点 X 后驻留后台，右键菜单可退出。"""
+        self.tray = QSystemTrayIcon(QIcon(resource_path("logo.png")), self)
+        self.tray.setToolTip(APP_NAME + "（右键菜单可退出）")
+
+        menu = QMenu()
+        act_show = QAction("显示主窗口", self)
+        act_show.triggered.connect(self.restore_from_tray)
+        menu.addAction(act_show)
+        menu.addSeparator()
+
+        act_settings = QAction("设置", self)
+        act_settings.triggered.connect(self.show_settings)
+        menu.addAction(act_settings)
+
+        act_about = QAction("关于", self)
+        act_about.triggered.connect(self.show_about)
+        menu.addAction(act_about)
+        menu.addSeparator()
+
+        act_quit = QAction("退出", self)
+        act_quit.triggered.connect(self.quit_app)
+        menu.addAction(act_quit)
+        self.tray.setContextMenu(menu)
+
+        self.tray.activated.connect(self.on_tray_activated)
+        self.tray.show()
+
+    def on_tray_activated(self, reason):
+        """双击托盘图标恢复主窗口。"""
+        if reason == QSystemTrayIcon.DoubleClick:
+            self.restore_from_tray()
+
+    def restore_from_tray(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_app(self):
+        """真正退出程序：先注销全局热键并隐藏托盘图标。"""
         self.hotkeys.unregister_all()
+        if getattr(self, "tray", None) is not None:
+            self.tray.hide()
+        self._quitting = True
+        QApplication.instance().quit()
+
+    def closeEvent(self, event):
+        """点 X 时驻留后台（若设置开启），否则正常退出。"""
+        stay = self.settings.value("stayInTray", True, type=bool)
+        if stay and QSystemTrayIcon.isSystemTrayAvailable() and not getattr(self, "_quitting", False):
+            event.ignore()
+            self.hide()
+            if getattr(self, "tray", None) is not None:
+                self.tray.show()
+            if not self._tray_tip_shown:
+                self._tray_tip_shown = True
+                if getattr(self, "tray", None) is not None:
+                    self.tray.showMessage(
+                        APP_NAME,
+                        "程序已驻留在通知区域，可随时用 Alt+C 取色 / Alt+Z 截图；右键图标可退出。",
+                        QSystemTrayIcon.Information,
+                        4000,
+                    )
+            return
+        self.hotkeys.unregister_all()
+        if getattr(self, "tray", None) is not None:
+            self.tray.hide()
         super().closeEvent(event)
 
     def apply_settings(self):
@@ -2364,6 +2886,8 @@ if __name__ == "__main__":
     app.setApplicationName(APP_NAME)
     # 应用级图标：任务栏/最小化时使用，避免显示默认的 Python 图标
     app.setWindowIcon(QIcon(resource_path("logo.png")))
+    # 主窗口隐藏到托盘后，不让 Qt 因“最后一个窗口关闭”而退出应用
+    app.setQuitOnLastWindowClosed(False)
     window = MainWindow()
     window.show()
     sys.exit(app.exec_())
