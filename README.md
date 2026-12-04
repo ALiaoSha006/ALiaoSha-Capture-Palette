@@ -1,4 +1,4 @@
-# ALiaoSha-Capture-Palette
+# ALiaoSha-Capture-Palette：屏幕取色截图工具
 
 一款轻量的屏幕取色与截图工具。
 
