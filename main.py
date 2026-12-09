@@ -726,7 +726,7 @@ class PickerOverlay(QWidget):
 
 
 # ============================================================
-# 屏幕截图：选区 + 标注编辑（仿微信截图）
+# 屏幕截图：选区 + 标注编辑
 # ============================================================
 
 def grab_fullscreen_pixmap():
@@ -738,7 +738,7 @@ def grab_fullscreen_pixmap():
 def find_window_rect_at(point, exclude_hwnd=0, dpr=1.0, include_fullscreen=False):
     """返回屏幕点下方最顶层可见窗口的矩形（Qt 逻辑坐标），找不到返回 None。
 
-    仿微信截图：按 Z 序从顶到底枚举顶层窗口，跳过截图遮罩自身以及
+    按 Z 序从顶到底枚举顶层窗口，跳过截图遮罩自身以及
     桌面、任务栏等壳窗口，取第一个包含该点的可见窗口。
     include_fullscreen=False 时还会跳过铺满整屏的窗口（例如远程桌面客户端），
     避免只能选中全屏而选不到它下面的窗口；需要整屏时按住 Shift 即可。
@@ -899,7 +899,7 @@ def mosaic_stamp(img, center, radius=12, block=8):
 HANDLE_NAMES = ("tl", "t", "tr", "r", "br", "b", "bl", "l")
 HANDLE_SIZE = 9
 
-# 标注预设颜色（仿微信截图色板）
+# 标注预设颜色
 PRESET_COLORS = [
     "#000000", "#FFFFFF", "#F24822", "#FF7A00", "#FFCD29", "#14AE5C",
     "#3385FF", "#722ED1", "#8C8C8C",
@@ -1015,7 +1015,7 @@ class CaptureOverlay(QWidget):
         self.anchor = QPoint()
         self.orig_rect = QRect()
         self.handle = None
-        # 窗口自动识别（仿微信截图）：悬停高亮、单击选中整个窗口
+        # 窗口自动识别：悬停高亮、单击选中整个窗口
         screen = QApplication.primaryScreen()
         self.dpr = screen.devicePixelRatio() if screen is not None else 1.0
         self.own_hwnd = 0
@@ -1037,7 +1037,7 @@ class CaptureOverlay(QWidget):
         if not self.bg.isNull():
             p.drawPixmap(0, 0, self.bg)
         p.drawPixmap(0, 0, self.dark)
-        # 悬停窗口高亮（仿微信截图）
+        # 悬停窗口高亮
         if not self.selected and not self.drag_mode and self.detected_rect.isValid():
             r = self.detected_rect
             p.fillRect(r, QColor(0, 230, 118, 40))
@@ -1174,7 +1174,7 @@ class CaptureOverlay(QWidget):
             elif self.rect.contains(pos):
                 self.setCursor(Qt.SizeAllCursor)
             else:
-                # 节流检测鼠标下的顶层窗口（仿微信）
+                # 节流检测鼠标下的顶层窗口
                 now = time.monotonic()
                 if not self.selected and now - self._last_detect >= 0.05:
                     self._last_detect = now
@@ -1246,7 +1246,7 @@ class CaptureOverlay(QWidget):
 
 
 class CaptureEditor(QWidget):
-    """选中区域后的标注编辑窗口：白色圆角工具栏，仿微信截图。"""
+    """选中区域后的标注编辑窗口：白色圆角工具栏。"""
     captureSaved = pyqtSignal(str)
     captureCancelled = pyqtSignal()
 
