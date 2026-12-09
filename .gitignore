@@ -20,5 +20,8 @@ dist/
 .DS_Store
 Thumbs.db
 
-# 本地生成的 exe（构建输出在桌面另一个文件夹）
+# 构建产物：避免打包后的 exe/dll 被误提交（GPL 授权风险）
+*.exe
+*.dll
+*.e01
 
